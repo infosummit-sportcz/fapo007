@@ -445,20 +445,31 @@ function localFallbackInit(){
   }catch(e){}
   setData(src);
 }
+/* Poslední úspěšně načtená / nahraná sdílená data se ukládají i do prohlížeče, aby
+   při výpadku GitHubu (např. překročený limit dotazů) nezůstala zobrazená stará data. */
+function cacheLocal(date,file,rows){
+  try{ localStorage.setItem(LS_KEY,JSON.stringify({date,file,rows})); }catch(e){}
+}
 async function loadShared(){
   try{
-    const r = await fetch('https://api.github.com/gists/'+GIST_ID,{headers:{Accept:'application/vnd.github+json'}});
+    const headers = {Accept:'application/vnd.github+json'};
+    const tk = ghToken();               // s tokenem je limit GitHubu 5 000 dotazů/hod. místo 60 na IP adresu
+    if(tk) headers.Authorization = 'token '+tk;
+    const url = 'https://api.github.com/gists/'+GIST_ID+'?_='+Date.now();
+    let r = await fetch(url,{headers,cache:'no-store'});
+    if(r.status===401 && tk){ delete headers.Authorization; r = await fetch(url,{headers,cache:'no-store'}); }
     if(!r.ok) throw new Error('HTTP '+r.status);
     const data = await r.json();
     const file = data.files && data.files[GIST_FILENAME];
     if(!file){ setData({date:EMBED.date,file:EMBED.file,rows:EMBED.rows,custom:false,shared:true}); return; }
     let text = file.content;
-    if(file.truncated || text==null){ const rr = await fetch(file.raw_url); text = await rr.text(); }
+    if(file.truncated || text==null){ const rr = await fetch(file.raw_url,{cache:'no-store'}); if(!rr.ok) throw new Error('HTTP '+rr.status+' (raw)'); text = await rr.text(); }
     let d = null; try{ d = JSON.parse(text||'{}'); }catch(e){}
-    if(d && Array.isArray(d.rows) && d.rows.length) setData({date:d.date,file:d.file,rows:d.rows,custom:true,shared:true});
+    if(d && Array.isArray(d.rows) && d.rows.length){ cacheLocal(d.date,d.file,d.rows); setData({date:d.date,file:d.file,rows:d.rows,custom:true,shared:true}); }
     else setData({date:EMBED.date,file:EMBED.file,rows:EMBED.rows,custom:false,shared:true});
   }catch(err){
-    showNotice('Sdílená data se nepodařilo načíst (zkontrolujte připojení k internetu), zobrazuji data uložená v tomto prohlížeči.',true);
+    const why = (err && err.message) ? ' ('+err.message+')' : '';
+    showNotice('Sdílená data se nepodařilo načíst'+why+', zobrazuji naposledy uložená data v tomto prohlížeči.',true);
     localFallbackInit();
   }
 }
@@ -507,6 +518,8 @@ async function publish(date,file,rows,successMsg){
   if(SHARED_ENABLED){
     try{
       await writeShared(date,file,rows);
+      cacheLocal(date,file,rows);
+      setData({date,file,rows,custom:true,shared:true});
       showNotice(successMsg+' Data se teď sdílí na všech zařízeních, kde tuto aplikaci otevřete.',false);
       return;
     }catch(err){
